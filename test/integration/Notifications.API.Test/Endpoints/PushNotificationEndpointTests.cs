@@ -185,7 +185,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
         // Assert
         NotificationDelivery delivery = Assert.Single(await GetDeliveriesAsync(request.Source, request.EventId));
 
-        Assert.Equal(DeliveryChannels.SignalR, delivery.Channel);
+        Assert.Equal(SignalRDeliveryChannel.ChannelName, delivery.Channel);
         Assert.Equal(DeliveryStatus.Pending, delivery.Status);
         Assert.Equal(0, delivery.Attempts);
         Assert.Null(delivery.ProcessedAt);

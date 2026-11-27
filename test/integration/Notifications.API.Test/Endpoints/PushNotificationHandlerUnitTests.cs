@@ -4,7 +4,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Notifications.API.Contracts;
 using Notifications.API.Data;
+using Notifications.API.Delivery;
 using Notifications.API.Endpoints;
+using Notifications.API.Factories;
 using Notifications.API.Hubs;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -21,6 +23,8 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
     private readonly IHubContext<NotificationsHub, INotificationsClient> _hubContext;
     private readonly IHubClients<INotificationsClient> _hubClients;
     private readonly INotificationsClient _mockClient;
+    private readonly NotificationFactory _notificationFactory;
+    private readonly NotificationDeliveryFactory _deliveryFactory;
 
     public PushNotificationHandlerUnitTests()
     {
@@ -38,7 +42,16 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
 
         _hubContext.Clients.Returns(_hubClients);
         _hubClients.Users(Arg.Any<IReadOnlyList<string>>()).Returns(_mockClient);
+
+        // 3. Real factories, with the same channel set as production
+        _notificationFactory = new NotificationFactory();
+        _deliveryFactory = new NotificationDeliveryFactory([new SignalRDeliveryChannel(_hubContext)]);
     }
+
+    private Task<Results<Created, Ok>> PushAsync(PushNotificationRequest request) =>
+        PushNotificationEndpoint.HandleAsync(
+            request, _db, _notificationFactory, _deliveryFactory, _hubContext,
+            NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
 
     [Fact]
     public async Task HandleAsync_ShouldBroadcastToSignalR_AndPersistNotification()
@@ -56,8 +69,7 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
         };
 
         // Act
-        Results<Created, Ok> result = await PushNotificationEndpoint.HandleAsync(
-            request, _db, _hubContext, NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+        Results<Created, Ok> result = await PushAsync(request);
 
         // Assert 1: Result is 201 Created
         Assert.IsType<Created>(result.Result);
@@ -93,14 +105,12 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
         };
 
         // First call
-        await PushNotificationEndpoint.HandleAsync(
-            request, _db, _hubContext, NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+        await PushAsync(request);
 
         _mockClient.ClearReceivedCalls();
 
         // Act: Second call with exact same (Source, EventId)
-        Results<Created, Ok> secondResult = await PushNotificationEndpoint.HandleAsync(
-            request, _db, _hubContext, NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+        Results<Created, Ok> secondResult = await PushAsync(request);
 
         // Assert: Returns 200 Ok and did NOT broadcast over SignalR a second time
         Assert.IsType<Ok>(secondResult.Result);
@@ -124,8 +134,7 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
         };
 
         // Act: Should not throw
-        Results<Created, Ok> result = await PushNotificationEndpoint.HandleAsync(
-            request, _db, _hubContext, NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+        Results<Created, Ok> result = await PushAsync(request);
 
         // Assert: Notification is still saved and 201 is returned
         Assert.IsType<Created>(result.Result);
