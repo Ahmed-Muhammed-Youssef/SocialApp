@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.SignalR;
-using Notifications.API.Delivery;
+using Notifications.API.Factories;
 using Notifications.API.Hubs;
 using Npgsql;
 
@@ -21,12 +21,12 @@ public static class PushNotificationEndpoint
     public static async Task<Results<Created, Ok>> HandleAsync(
         PushNotificationRequest request,
         NotificationsDbContext db,
+        NotificationFactory notificationFactory,
+        NotificationDeliveryFactory deliveryFactory,
         IHubContext<NotificationsHub, INotificationsClient> hubContext,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
-        var recipientIds = request.RecipientIds.Distinct().ToList();
-
         // Idempotency: a repeated (source, event_id) is ignored
         if (await db.Notifications.AnyAsync(n => n.Source == request.Source && n.EventId == request.EventId, ct))
         {
@@ -35,34 +35,11 @@ public static class PushNotificationEndpoint
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
-        var notification = new Notification
-        {
-            Source = request.Source,
-            EventId = request.EventId,
-            Type = request.Type,
-            Title = request.Title,
-            Body = request.Body,
-            Data = request.Data,
-            CreatedAt = now,
-            Recipients = recipientIds
-                .Select(rid => new UserNotification
-                {
-                    RecipientId = rid,
-                    CreatedAt = now,
-                })
-                .ToList(),
-        };
-
+        Notification notification = notificationFactory.Create(request, now);
         db.Notifications.Add(notification);
 
         // Outbox: saved by the same SaveChangesAsync (one transaction) as the notification.
-        db.NotificationDeliveries.Add(new NotificationDelivery
-        {
-            NotificationId = notification.Id,
-            Channel = DeliveryChannels.SignalR,
-            CreatedAt = now,
-            NextAttemptAt = now,
-        });
+        db.NotificationDeliveries.AddRange(deliveryFactory.CreateFor(notification, now));
 
         try
         {
@@ -73,7 +50,8 @@ public static class PushNotificationEndpoint
             return TypedResults.Ok();
         }
 
-        // Fan-out to connected clients in real-time
+        // Fan-out to connected clients in real-time (removed in Step 7, when the worker delivers instead)
+        var recipientIds = notification.Recipients.Select(r => r.RecipientId).ToList();
         var notificationDto = new NotificationResponse
         {
             Id = notification.Id,

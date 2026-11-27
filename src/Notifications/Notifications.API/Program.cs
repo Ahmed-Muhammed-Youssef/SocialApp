@@ -10,6 +10,7 @@ builder.AddDatabase();
 builder.AddValidation();
 builder.AddJwtAuthentication();
 builder.AddSignalRServices();
+builder.AddDelivery();
 builder.AddCorsPolicy();
 builder.AddHealthChecksServices();
 builder.AddObservability();

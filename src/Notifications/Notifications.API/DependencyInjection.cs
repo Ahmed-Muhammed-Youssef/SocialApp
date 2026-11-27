@@ -2,6 +2,8 @@ using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.IdentityModel.Tokens;
+using Notifications.API.Delivery;
+using Notifications.API.Factories;
 using Notifications.API.Hubs;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
@@ -84,6 +86,15 @@ public static class DependencyInjection
     {
         builder.Services.AddSignalR();
         builder.Services.AddSingleton<IUserIdProvider, NameIdUserIdProvider>();
+        return builder;
+    }
+
+    public static IHostApplicationBuilder AddDelivery(this IHostApplicationBuilder builder)
+    {
+        // Scoped, so a channel may depend on scoped services (e.g. a DbContext).
+        builder.Services.AddScoped<IDeliveryChannel, SignalRDeliveryChannel>();
+        builder.Services.AddScoped<NotificationFactory>();
+        builder.Services.AddScoped<NotificationDeliveryFactory>();
         return builder;
     }
 

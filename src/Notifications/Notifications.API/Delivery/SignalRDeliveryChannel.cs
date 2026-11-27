@@ -6,7 +6,10 @@ namespace Notifications.API.Delivery;
 /// <summary>Delivers a notification to the recipients' open SignalR connections.</summary>
 public sealed class SignalRDeliveryChannel(IHubContext<NotificationsHub, INotificationsClient> hubContext) : IDeliveryChannel
 {
-    public string Name => DeliveryChannels.SignalR;
+    /// <summary>Stored in <see cref="NotificationDelivery.Channel"/>; existing rows use it, so it must never change.</summary>
+    public const string ChannelName = "signalr";
+
+    public string Name => ChannelName;
 
     public DeliveryPolicy Policy { get; } = new()
     {
