@@ -193,6 +193,23 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     }
 
     [Fact]
+    public async Task Push_ShouldSetDeliveryExpiry_FromSignalRTimeToLive()
+    {
+        // Arrange
+        HttpClient client = CreateClient();
+        var request = MakeRequest();
+
+        // Act
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            Routes.Push, request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+
+        // Assert — compared with the row's own CreatedAt (same `now`), so the check is exact
+        NotificationDelivery delivery = Assert.Single(await GetDeliveriesAsync(request.Source, request.EventId));
+        Assert.Equal(delivery.CreatedAt + TimeSpan.FromMinutes(5), delivery.ExpiresAt);
+    }
+
+    [Fact]
     public async Task Push_ShouldNotQueueAgain_WhenSameEventIdSentTwice()
     {
         // Arrange
