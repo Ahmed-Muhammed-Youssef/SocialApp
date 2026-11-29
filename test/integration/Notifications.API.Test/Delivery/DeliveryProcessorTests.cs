@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -6,6 +7,7 @@ using Notifications.API.Delivery;
 using Notifications.API.Entities;
 using Notifications.API.Test.Infrastructure;
 using NSubstitute;
+using NSubstitute.Core;
 using NSubstitute.ExceptionExtensions;
 
 namespace Notifications.API.Test.Delivery;
@@ -19,6 +21,7 @@ public sealed class DeliveryProcessorTests(NotificationsWebAppFactory factory)
 {
     private const string ChannelName = "fake";
     private const int BatchSize = 50;
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(2);
     private static readonly string[] RecipientIds = ["user-1", "user-2"];
 
     private readonly IDeliveryChannel _channel = CreateChannel();
@@ -156,15 +159,67 @@ public sealed class DeliveryProcessorTests(NotificationsWebAppFactory factory)
     }
 
     [Fact]
-    public async Task UnknownChannel_MarksTheRowFailed()
+    public async Task UnknownChannel_IsLeftPending_ForAnInstanceThatRegistersIt()
     {
         NotificationDelivery seeded = await SeedAsync(channel: "carrier-pigeon");
 
-        await ProcessAsync();
+        int processed = await ProcessAsync();
 
         NotificationDelivery row = await ReloadAsync(seeded.Id);
-        Assert.Equal(DeliveryStatus.Failed, row.Status);
-        Assert.Equal("No channel named 'carrier-pigeon' is registered.", row.LastError);
+        Assert.Equal(0, processed);
+        Assert.Equal(DeliveryStatus.Pending, row.Status);
+        Assert.Equal(0, row.Attempts);
+        Assert.Equal(seeded.NextAttemptAt, row.NextAttemptAt, TimeSpan.FromMilliseconds(1)); // not leased
+        await _channel.DidNotReceive().DeliverAsync(
+            Arg.Any<DeliveryMessage>(), Arg.Any<DeliveryContext>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ConcurrentProcessors_DeliverEachRowExactlyOnce()
+    {
+        const int rowCount = 20;
+        ConcurrentBag<Guid> delivered = [];
+        AnyDelivery().Returns(async Task<DeliveryResult> (CallInfo call) =>
+        {
+            await Task.Delay(10); // keep rows in flight so the two processors overlap
+            delivered.Add(call.Arg<DeliveryContext>().DeliveryId);
+            return new DeliveryResult.Delivered();
+        });
+        for (int i = 0; i < rowCount; i++)
+        {
+            await SeedAsync();
+        }
+
+        // Two workers, each with its own DbContext, draining in small batches at the same time.
+        async Task DrainAsync()
+        {
+            while (await ProcessAsync(batchSize: 5) > 0)
+            {
+            }
+        }
+        await Task.WhenAll(DrainAsync(), DrainAsync());
+
+        Assert.Equal(rowCount, delivered.Count);
+        Assert.Equal(rowCount, delivered.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task ClaimedRow_IsLeased_SoAnotherProcessorSkipsItWhileItIsBeingDelivered()
+    {
+        int? processedByOther = null;
+        AnyDelivery().Returns(async Task<DeliveryResult> (CallInfo _) =>
+        {
+            // The claim's statement has committed, so no row lock is held now: only the lease protects the row.
+            processedByOther ??= await ProcessAsync();
+            return new DeliveryResult.Delivered();
+        });
+        NotificationDelivery seeded = await SeedAsync();
+
+        int processed = await ProcessAsync();
+
+        Assert.Equal(1, processed);
+        Assert.Equal(0, processedByOther);
+        Assert.Equal(DeliveryStatus.Delivered, (await ReloadAsync(seeded.Id)).Status);
     }
 
     /// <summary>A call to the fake channel matching any arguments, for setting up what it returns or throws.</summary>
@@ -180,12 +235,12 @@ public sealed class DeliveryProcessorTests(NotificationsWebAppFactory factory)
     }
 
     /// <summary>Runs one batch with a fresh DbContext, as the worker will.</summary>
-    private async Task<int> ProcessAsync()
+    private async Task<int> ProcessAsync(int batchSize = BatchSize)
     {
         await using AsyncServiceScope scope = Factory.Services.CreateAsyncScope();
         NotificationsDbContext db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
         DeliveryProcessor processor = new(db, [_channel], NullLogger<DeliveryProcessor>.Instance);
-        return await processor.ProcessBatchAsync(BatchSize, TestContext.Current.CancellationToken);
+        return await processor.ProcessBatchAsync(batchSize, LeaseDuration, TestContext.Current.CancellationToken);
     }
 
     /// <summary>Stores a notification for user-1 and user-2 with one Pending delivery, due now unless told otherwise.</summary>
