@@ -11,17 +11,24 @@ public sealed class DeliveryProcessor(
     private static readonly TimeSpan BaseRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(10);
 
-    /// <summary>Processes up to <paramref name="batchSize"/> due deliveries, oldest first, and returns how many it processed.</summary>
-    public async Task<int> ProcessBatchAsync(int batchSize, CancellationToken ct)
+    private readonly Dictionary<string, IDeliveryChannel> _channelsByName = channels.ToDictionary(c => c.Name);
+
+    /// <summary>
+    /// Claims up to <paramref name="batchSize"/> due deliveries (oldest first) for <paramref name="leaseDuration"/>,
+    /// processes them, and returns how many it claimed. Rows for channels this instance doesn't register are left alone.
+    /// </summary>
+    public async Task<int> ProcessBatchAsync(int batchSize, TimeSpan leaseDuration, CancellationToken ct)
     {
-        DateTimeOffset now = DateTimeOffset.UtcNow;
+        List<Guid> claimedIds = await ClaimAsync(batchSize, leaseDuration, ct);
+        if (claimedIds.Count == 0)
+        {
+            return 0;
+        }
 
         List<NotificationDelivery> deliveries = await db.NotificationDeliveries
             .Include(d => d.Notification!)
             .ThenInclude(n => n.Recipients)
-            .Where(d => d.Status == DeliveryStatus.Pending && d.NextAttemptAt <= now)
-            .OrderBy(d => d.NextAttemptAt)
-            .Take(batchSize)
+            .Where(d => claimedIds.Contains(d.Id))
             .ToListAsync(ct);
 
         foreach (NotificationDelivery delivery in deliveries)
@@ -33,6 +40,34 @@ public sealed class DeliveryProcessor(
         return deliveries.Count;
     }
 
+    /// <summary>
+    /// Leases due rows by pushing their <see cref="NotificationDelivery.NextAttemptAt"/> forward, so no other worker sees
+    /// them as due. One statement is one transaction, so the SKIP LOCKED row locks last exactly as long as the update.
+    /// If this worker dies before saving a result, the row becomes due again when the lease ends (at-least-once).
+    /// </summary>
+    private async Task<List<Guid>> ClaimAsync(int batchSize, TimeSpan leaseDuration, CancellationToken ct)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset leaseUntil = now + leaseDuration;
+        string pending = nameof(DeliveryStatus.Pending);
+        string[] channelNames = [.. _channelsByName.Keys];
+
+        // Interpolated values become SQL parameters (FormattableString), not concatenated text.
+        return await db.Database.SqlQuery<Guid>($"""
+            UPDATE notification_deliveries
+            SET next_attempt_at = {leaseUntil}
+            WHERE id IN (
+                SELECT id FROM notification_deliveries
+                WHERE status = {pending}
+                  AND next_attempt_at <= {now}
+                  AND channel = ANY({channelNames})
+                ORDER BY next_attempt_at
+                LIMIT {batchSize}
+                FOR UPDATE SKIP LOCKED)
+            RETURNING id AS "Value"
+            """).ToListAsync(ct);
+    }
+
     private async Task ProcessAsync(NotificationDelivery delivery, CancellationToken ct)
     {
         if (delivery.ExpiresAt <= DateTimeOffset.UtcNow)
@@ -41,14 +76,8 @@ public sealed class DeliveryProcessor(
             return;
         }
 
-        IDeliveryChannel? channel = channels.FirstOrDefault(c => c.Name == delivery.Channel);
-        if (channel is null)
-        {
-            logger.LogError("Delivery {DeliveryId} uses channel {Channel}, which is not registered", delivery.Id, delivery.Channel);
-            delivery.LastError = $"No channel named '{delivery.Channel}' is registered.";
-            Finish(delivery, DeliveryStatus.Failed);
-            return;
-        }
+        // Always found: the claim only returns rows for registered channels.
+        IDeliveryChannel channel = _channelsByName[delivery.Channel];
 
         Notification notification = delivery.Notification!;
         DeliveryMessage message = new()
