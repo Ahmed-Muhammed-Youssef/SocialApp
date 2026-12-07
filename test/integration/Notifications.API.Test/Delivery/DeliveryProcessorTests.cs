@@ -222,6 +222,35 @@ public sealed class DeliveryProcessorTests(NotificationsWebAppFactory factory)
         Assert.Equal(DeliveryStatus.Delivered, (await ReloadAsync(seeded.Id)).Status);
     }
 
+    [Fact]
+    public async Task SaveFailure_ForOneRow_DoesNotStopTheRestOfTheBatch()
+    {
+        Guid? deletedDeliveryId = null;
+        AnyDelivery().Returns(async Task<DeliveryResult> (CallInfo call) =>
+        {
+            if (deletedDeliveryId is null)
+            {
+                // The notification is deleted while it is being delivered; the cascade removes the delivery row,
+                // so saving this row's result updates 0 rows and EF throws DbUpdateConcurrencyException.
+                deletedDeliveryId = call.Arg<DeliveryContext>().DeliveryId;
+                Guid notificationId = call.Arg<DeliveryMessage>().NotificationId;
+                await using AsyncServiceScope scope = Factory.Services.CreateAsyncScope();
+                NotificationsDbContext db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+                await db.Notifications.Where(n => n.Id == notificationId).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            }
+
+            return new DeliveryResult.Delivered();
+        });
+        NotificationDelivery first = await SeedAsync();
+        NotificationDelivery second = await SeedAsync();
+
+        int processed = await ProcessAsync();
+
+        Guid survivorId = deletedDeliveryId == first.Id ? second.Id : first.Id;
+        Assert.Equal(2, processed);
+        Assert.Equal(DeliveryStatus.Delivered, (await ReloadAsync(survivorId)).Status);
+    }
+
     /// <summary>A call to the fake channel matching any arguments, for setting up what it returns or throws.</summary>
     private Task<DeliveryResult> AnyDelivery() =>
         _channel.DeliverAsync(Arg.Any<DeliveryMessage>(), Arg.Any<DeliveryContext>(), Arg.Any<CancellationToken>());

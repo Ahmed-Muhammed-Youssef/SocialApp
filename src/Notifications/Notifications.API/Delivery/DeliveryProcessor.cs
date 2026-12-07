@@ -34,7 +34,18 @@ public sealed class DeliveryProcessor(
         foreach (NotificationDelivery delivery in deliveries)
         {
             await ProcessAsync(delivery, ct);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex)
+            {
+                // e.g. the notification was deleted mid-delivery. The lease brings the row back (if it still exists).
+                logger.LogError(ex, "Could not save the result of delivery {DeliveryId}; it is retried when its lease ends", delivery.Id);
+
+                // Only this row: Clear() would also untrack the rows still waiting, and their results would never be saved.
+                db.Entry(delivery).State = EntityState.Detached;
+            }
         }
 
         return deliveries.Count;
