@@ -6,7 +6,7 @@ namespace Notifications.API.Delivery;
 public sealed class DeliveryProcessor(
     NotificationsDbContext db,
     IEnumerable<IDeliveryChannel> channels,
-    ILogger<DeliveryProcessor> logger)
+    ILogger<DeliveryProcessor> logger) : IDeliveryProcessor
 {
     private static readonly TimeSpan BaseRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(10);
