@@ -1,60 +1,48 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 using Notifications.API.Contracts;
 using Notifications.API.Data;
 using Notifications.API.Delivery;
 using Notifications.API.Endpoints;
+using Notifications.API.Entities;
 using Notifications.API.Factories;
 using Notifications.API.Hubs;
 using NSubstitute;
-using NSubstitute.ExceptionExtensions;
 
 namespace Notifications.API.Test.Endpoints;
 
 /// <summary>
 /// Fast unit tests for <see cref="PushNotificationEndpoint.HandleAsync"/>.
-/// Tests SignalR broadcasting and DB persistence directly with NO Docker and NO WebSockets needed.
+/// Tests DB persistence, outbox queueing, and worker wake-up signaling with NO Docker needed.
 /// </summary>
 public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
 {
     private readonly NotificationsDbContext _db;
-    private readonly IHubContext<NotificationsHub, INotificationsClient> _hubContext;
-    private readonly IHubClients<INotificationsClient> _hubClients;
-    private readonly INotificationsClient _mockClient;
     private readonly NotificationFactory _notificationFactory;
     private readonly NotificationDeliveryFactory _deliveryFactory;
+    private readonly DeliverySignal _signal = new();
 
     public PushNotificationHandlerUnitTests()
     {
-        // 1. In-memory DB for instant, zero-dependency unit tests
         var options = new DbContextOptionsBuilder<NotificationsDbContext>()
             .UseInMemoryDatabase(databaseName: $"UnitTestsDb_{Guid.NewGuid():N}")
             .Options;
 
         _db = new NotificationsDbContext(options);
 
-        // 2. Mock SignalR HubContext using NSubstitute
-        _hubContext = Substitute.For<IHubContext<NotificationsHub, INotificationsClient>>();
-        _hubClients = Substitute.For<IHubClients<INotificationsClient>>();
-        _mockClient = Substitute.For<INotificationsClient>();
-
-        _hubContext.Clients.Returns(_hubClients);
-        _hubClients.Users(Arg.Any<IReadOnlyList<string>>()).Returns(_mockClient);
-
-        // 3. Real factories, with the same channel set as production
+        var hubContext = Substitute.For<IHubContext<NotificationsHub, INotificationsClient>>();
         _notificationFactory = new NotificationFactory();
-        _deliveryFactory = new NotificationDeliveryFactory([new SignalRDeliveryChannel(_hubContext)]);
+        _deliveryFactory = new NotificationDeliveryFactory([new SignalRDeliveryChannel(hubContext)]);
     }
 
     private Task<Results<Created, Ok>> PushAsync(PushNotificationRequest request) =>
         PushNotificationEndpoint.HandleAsync(
-            request, _db, _notificationFactory, _deliveryFactory, _hubContext,
-            NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+            request, _db, _notificationFactory, _deliveryFactory, _signal,
+            TestContext.Current.CancellationToken);
 
     [Fact]
-    public async Task HandleAsync_ShouldBroadcastToSignalR_AndPersistNotification()
+    public async Task HandleAsync_ShouldPersistNotification_QueueDelivery_AndNotifyWorker()
     {
         // Arrange
         var request = new PushNotificationRequest
@@ -82,17 +70,23 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
         Assert.NotNull(saved);
         Assert.Equal(2, saved.Recipients.Count);
 
-        // Assert 3: SignalR broadcast was sent to the exact recipients with the notification DTO
-        await _mockClient.Received(1).ReceiveNotification(
-            Arg.Is<NotificationResponse>(n =>
-                n.Title == request.Title &&
-                n.Type == request.Type &&
-                n.Body == request.Body &&
-                n.Data == request.Data));
+        // Assert 3: Pending outbox delivery row was queued in the same transaction
+        NotificationDelivery delivery = Assert.Single(
+            await _db.NotificationDeliveries
+                .Where(d => d.NotificationId == saved.Id)
+                .ToListAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal(SignalRDeliveryChannel.ChannelName, delivery.Channel);
+        Assert.Equal(DeliveryStatus.Pending, delivery.Status);
+        Assert.Equal(0, delivery.Attempts);
+        Assert.Null(delivery.ProcessedAt);
+
+        // Assert 4: DeliverySignal was notified so the worker wakes up immediately
+        Assert.True(await _signal.WaitAsync(TimeSpan.Zero, TestContext.Current.CancellationToken));
     }
 
     [Fact]
-    public async Task HandleAsync_ShouldBeIdempotent_AndNotBroadcastAgain_WhenDuplicateEventReceived()
+    public async Task HandleAsync_ShouldBeIdempotent_AndNotQueueOrNotifyAgain_WhenDuplicateEventReceived()
     {
         // Arrange
         var request = new PushNotificationRequest
@@ -106,44 +100,20 @@ public sealed class PushNotificationHandlerUnitTests : IAsyncDisposable
 
         // First call
         await PushAsync(request);
-
-        _mockClient.ClearReceivedCalls();
+        Assert.True(await _signal.WaitAsync(TimeSpan.Zero, TestContext.Current.CancellationToken)); // drain the first wake-up
 
         // Act: Second call with exact same (Source, EventId)
         Results<Created, Ok> secondResult = await PushAsync(request);
 
-        // Assert: Returns 200 Ok and did NOT broadcast over SignalR a second time
+        // Assert: Returns 200 Ok, did NOT create a second outbox row, and did NOT notify the delivery worker
         Assert.IsType<Ok>(secondResult.Result);
-        await _mockClient.DidNotReceive().ReceiveNotification(Arg.Any<NotificationResponse>());
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldStillReturnCreated_WhenSignalRBroadcastFails()
-    {
-        // Arrange: Simulate SignalR failure
-        _mockClient.ReceiveNotification(Arg.Any<NotificationResponse>())
-            .ThrowsAsync(new InvalidOperationException("SignalR connection reset"));
-
-        var request = new PushNotificationRequest
-        {
-            Source = "social-api",
-            EventId = $"evt-{Guid.NewGuid():N}",
-            Type = "test-type",
-            Title = "Resilience test",
-            RecipientIds = ["user-1"],
-        };
-
-        // Act: Should not throw
-        Results<Created, Ok> result = await PushAsync(request);
-
-        // Assert: Notification is still saved and 201 is returned
-        Assert.IsType<Created>(result.Result);
-        var stored = await _db.Notifications.AnyAsync(n => n.EventId == request.EventId, TestContext.Current.CancellationToken);
-        Assert.True(stored);
+        Assert.Single(await _db.NotificationDeliveries.ToListAsync(TestContext.Current.CancellationToken));
+        Assert.False(await _signal.WaitAsync(TimeSpan.Zero, TestContext.Current.CancellationToken));
     }
 
     public async ValueTask DisposeAsync()
     {
+        _signal.Dispose();
         await _db.DisposeAsync();
     }
 }

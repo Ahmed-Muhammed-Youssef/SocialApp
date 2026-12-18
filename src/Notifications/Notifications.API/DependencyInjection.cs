@@ -91,10 +91,22 @@ public static class DependencyInjection
 
     public static IHostApplicationBuilder AddDelivery(this IHostApplicationBuilder builder)
     {
+        builder.Services
+            .AddOptions<DeliveryWorkerOptions>()
+            .BindConfiguration(DeliveryWorkerOptions.SectionName)
+            .Validate(o => o.BatchSize > 0, "DeliveryWorker:BatchSize must be positive.")
+            .Validate(o => o.PollInterval > TimeSpan.Zero, "DeliveryWorker:PollInterval must be positive.")
+            .Validate(o => o.LeaseDuration > TimeSpan.Zero, "DeliveryWorker:LeaseDuration must be positive.")
+            .Validate(o => o.ErrorDelay > TimeSpan.Zero, "DeliveryWorker:ErrorDelay must be positive.")
+            .ValidateOnStart();
+
         // Scoped, so a channel may depend on scoped services (e.g. a DbContext).
         builder.Services.AddScoped<IDeliveryChannel, SignalRDeliveryChannel>();
+        builder.Services.AddScoped<IDeliveryProcessor, DeliveryProcessor>();
         builder.Services.AddScoped<NotificationFactory>();
         builder.Services.AddScoped<NotificationDeliveryFactory>();
+        builder.Services.AddSingleton<DeliverySignal>();
+        builder.Services.AddHostedService<DeliveryWorker>();
         return builder;
     }
 

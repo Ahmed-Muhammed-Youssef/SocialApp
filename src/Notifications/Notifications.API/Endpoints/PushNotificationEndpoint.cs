@@ -1,6 +1,5 @@
-using Microsoft.AspNetCore.SignalR;
+using Notifications.API.Delivery;
 using Notifications.API.Factories;
-using Notifications.API.Hubs;
 using Npgsql;
 
 namespace Notifications.API.Endpoints;
@@ -23,8 +22,7 @@ public static class PushNotificationEndpoint
         NotificationsDbContext db,
         NotificationFactory notificationFactory,
         NotificationDeliveryFactory deliveryFactory,
-        IHubContext<NotificationsHub, INotificationsClient> hubContext,
-        ILoggerFactory loggerFactory,
+        DeliverySignal signal,
         CancellationToken ct)
     {
         // Idempotency: a repeated (source, event_id) is ignored
@@ -50,34 +48,7 @@ public static class PushNotificationEndpoint
             return TypedResults.Ok();
         }
 
-        // Fan-out to connected clients in real-time (removed in Step 7, when the worker delivers instead)
-        var recipientIds = notification.Recipients.Select(r => r.RecipientId).ToList();
-        var notificationDto = new NotificationResponse
-        {
-            Id = notification.Id,
-            Type = notification.Type,
-            Title = notification.Title,
-            Body = notification.Body,
-            Data = notification.Data,
-            CreatedAt = notification.CreatedAt,
-            ReadAt = null,
-        };
-
-        try
-        {
-            await hubContext.Clients.Users(recipientIds)
-                .ReceiveNotification(notificationDto);
-        }
-        catch (Exception ex)
-        {
-            ILogger logger = loggerFactory.CreateLogger("Notifications.API.Endpoints.Push");
-            logger.LogError(
-                ex,
-                "Notification {NotificationId} ({Source}/{EventId}) was saved but the live push failed",
-                notification.Id,
-                notification.Source,
-                notification.EventId);
-        }
+        signal.Notify();
 
         return TypedResults.Created();
     }

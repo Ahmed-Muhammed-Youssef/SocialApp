@@ -3,11 +3,13 @@ using Microsoft.Extensions.Options;
 namespace Notifications.API.Delivery;
 
 /// <summary>
-/// Runs <see cref="IDeliveryProcessor"/> in a loop: straight again after a full batch, otherwise after
-/// <see cref="DeliveryWorkerOptions.PollInterval"/>, or <see cref="DeliveryWorkerOptions.ErrorDelay"/> after a failure.
+/// Runs <see cref="IDeliveryProcessor"/> in a loop: straight again after a full batch, otherwise waits up to
+/// <see cref="DeliveryWorkerOptions.PollInterval"/> (waking early when <see cref="DeliverySignal.Notify"/> is called),
+/// or <see cref="DeliveryWorkerOptions.ErrorDelay"/> after a failure.
 /// </summary>
 public sealed class DeliveryWorker(
     IServiceScopeFactory scopeFactory,
+    DeliverySignal signal,
     IOptions<DeliveryWorkerOptions> options,
     ILogger<DeliveryWorker> logger) : BackgroundService
 {
@@ -17,6 +19,7 @@ public sealed class DeliveryWorker(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            bool failed = false;
             TimeSpan delay;
             try
             {
@@ -32,12 +35,20 @@ public sealed class DeliveryWorker(
                 // Never let the loop die: claimed rows come back when their lease ends.
                 logger.LogError(ex, "Delivery batch failed; retrying in {ErrorDelay}", settings.ErrorDelay);
                 delay = settings.ErrorDelay;
+                failed = true;
             }
 
             if (delay > TimeSpan.Zero)
             {
-                // Shutdown ends the wait early without throwing; the loop condition then exits.
-                await Task.Delay(delay, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (failed)
+                {
+                    // Error back-off is not shortened by incoming notifications (e.g. during a DB outage).
+                    await Task.Delay(delay, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+                else
+                {
+                    await signal.WaitAsync(delay, stoppingToken);
+                }
             }
         }
     }

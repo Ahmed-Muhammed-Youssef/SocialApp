@@ -1,8 +1,9 @@
 namespace Notifications.API.Delivery;
 
-/// <summary>Settings for <see cref="DeliveryWorker"/>. Bound to configuration and validated in Step 7.</summary>
+/// <summary>Settings for <see cref="DeliveryWorker"/>, bound from the <see cref="SectionName"/> configuration section.</summary>
 public sealed class DeliveryWorkerOptions
 {
+    public const string SectionName = "DeliveryWorker";
     /// <summary>The most deliveries claimed per batch. A full batch is followed by another one straight away.</summary>
     public int BatchSize { get; set; } = 50;
 

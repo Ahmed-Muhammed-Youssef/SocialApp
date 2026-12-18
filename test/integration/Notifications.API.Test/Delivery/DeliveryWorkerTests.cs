@@ -11,13 +11,16 @@ namespace Notifications.API.Test.Delivery;
 /// Tests for the <see cref="DeliveryWorker"/> loop with a fake processor; no Docker.
 /// Instead of a fake clock, "did it wait?" is tested with an hour-long interval: a call that arrives anyway didn't wait.
 /// </summary>
-public sealed class DeliveryWorkerTests
+public sealed class DeliveryWorkerTests : IDisposable
 {
     private const int BatchSize = 10;
     private static readonly TimeSpan Forever = TimeSpan.FromHours(1);
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
 
+    private readonly DeliverySignal _defaultSignal = new();
     private int _scopes;
+
+    public void Dispose() => _defaultSignal.Dispose();
 
     [Fact]
     public async Task FullBatch_IsFollowedImmediatelyByAnotherBatch()
@@ -85,7 +88,38 @@ public sealed class DeliveryWorkerTests
         Assert.Equal(4, _scopes);
     }
 
-    private async Task<DeliveryWorker> StartAsync(FakeProcessor processor, TimeSpan? errorDelay = null)
+    [Fact]
+    public async Task Signal_WakesTheWorkerBeforeThePollInterval()
+    {
+        using var signal = new DeliverySignal();
+        var processor = new FakeProcessor(_ => 0);
+        using DeliveryWorker worker = await StartAsync(processor, signal: signal);
+
+        Assert.True(await processor.WaitForCallAsync(CallTimeout)); // now waiting PollInterval (1 hour)
+        signal.Notify();
+
+        Assert.True(await processor.WaitForCallAsync(CallTimeout), "Notify should wake the worker early.");
+
+        await StopAsync(worker);
+    }
+
+    [Fact]
+    public async Task Signal_DoesNotShortenTheErrorDelay()
+    {
+        using var signal = new DeliverySignal();
+        var processor = new FakeProcessor(call => call == 1 ? throw new InvalidOperationException("database is down") : 0);
+        using DeliveryWorker worker = await StartAsync(processor, signal: signal);
+
+        Assert.True(await processor.WaitForCallAsync(CallTimeout)); // now waiting ErrorDelay (1 hour)
+        signal.Notify();
+
+        Assert.False(await processor.WaitForCallAsync(TimeSpan.FromMilliseconds(300)), "Notify must not shorten ErrorDelay.");
+        Assert.Equal(1, processor.Calls);
+
+        await StopAsync(worker);
+    }
+
+    private async Task<DeliveryWorker> StartAsync(FakeProcessor processor, TimeSpan? errorDelay = null, DeliverySignal? signal = null)
     {
         var services = new ServiceCollection();
         // Scoped factory: it runs once per scope, so counting its calls counts the scopes.
@@ -104,6 +138,7 @@ public sealed class DeliveryWorkerTests
 
         var worker = new DeliveryWorker(
             services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            signal ?? _defaultSignal,
             options,
             NullLogger<DeliveryWorker>.Instance);
 
