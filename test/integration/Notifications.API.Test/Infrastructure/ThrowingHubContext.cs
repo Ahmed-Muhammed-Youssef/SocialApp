@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.SignalR;
-using Notifications.API.Contracts;
-using Notifications.API.Hubs;
+using Notifications.API.Features.Inbox;
+using Notifications.API.Features.Push;
+using Notifications.API.Delivery.Channels.SignalR;
 
 namespace Notifications.API.Test.Infrastructure;
 

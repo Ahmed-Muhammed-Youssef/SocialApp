@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using Notifications.API.Data;
-using Notifications.API.Entities;
+using Notifications.API.Data.Entities;
 
 namespace Notifications.API.Test.Infrastructure;
 
