@@ -1,5 +1,5 @@
 using Notifications.API;
-using Notifications.API.Endpoints;
+using Notifications.API.Features;
 
 var builder = WebApplication.CreateBuilder(args);
 
