@@ -9,6 +9,7 @@ builder.Services.AddProblemDetails();
 builder.AddDatabase();
 builder.AddValidation();
 builder.AddJwtAuthentication();
+builder.AddInternalApiKeyAuth();
 builder.AddSignalRServices();
 builder.AddDelivery();
 builder.AddCorsPolicy();

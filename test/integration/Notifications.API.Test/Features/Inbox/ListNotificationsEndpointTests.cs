@@ -172,7 +172,7 @@ public sealed class ListNotificationsEndpointTests(NotificationsWebAppFactory fa
 
     private async Task PushNotificationAsync(string title, string recipientId)
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = new PushNotificationRequest
         {
             Source = "test-producer",

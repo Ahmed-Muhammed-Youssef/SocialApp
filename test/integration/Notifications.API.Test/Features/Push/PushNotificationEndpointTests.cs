@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Notifications.API.Common;
 using Notifications.API.Delivery.Channels.SignalR;
 using Notifications.API.Features.Inbox;
 using Notifications.API.Features.Push;
@@ -26,6 +27,43 @@ namespace Notifications.API.Test.Features.Push;
 public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory factory) : NotificationsTestFixture(factory)
 {
     // ──────────────────────────────────────────────────────────────
+    //  Authentication (X-Api-Key)
+    // ──────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Push_ShouldReturn401_WhenApiKeyHeaderIsMissing()
+    {
+        HttpClient client = CreateClient();
+
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            Routes.Push, MakeRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Push_ShouldReturn401_WhenApiKeyIsWrong()
+    {
+        HttpClient client = CreateInternalClient("wrong-api-key");
+
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            Routes.Push, MakeRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Push_ShouldReturn401_BeforeValidation_WhenApiKeyIsMissingAndPayloadIsInvalid()
+    {
+        HttpClient client = CreateClient();
+
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            Routes.Push, MakeRequest(title: "", recipientIds: []), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    // ──────────────────────────────────────────────────────────────
     //  Happy path
     // ──────────────────────────────────────────────────────────────
 
@@ -33,7 +71,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     public async Task Push_ShouldReturn201_WhenPayloadIsValid()
     {
         // Arrange
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest();
 
         // Act
@@ -51,7 +89,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
         string userId1 = $"fan-user-{Guid.NewGuid():N}";
         string userId2 = $"fan-user-{Guid.NewGuid():N}";
 
-        HttpClient pushClient = CreateClient();
+        HttpClient pushClient = CreateInternalClient();
         var request = MakeRequest(recipientIds: [userId1, userId2]);
 
         // Act — push one notification targeting two users
@@ -80,6 +118,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
             }));
 
         HttpClient producer = hubDownFactory.CreateClient();
+        producer.DefaultRequestHeaders.Add(InternalApiKeyOptions.HeaderName, NotificationsWebAppFactory.TestInternalApiKey);
         var request = MakeRequest(recipientIds: [userId]);
 
         // Act
@@ -103,7 +142,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     {
         // Arrange
         string userId = $"idem-user-{Guid.NewGuid():N}";
-        HttpClient pushClient = CreateClient();
+        HttpClient pushClient = CreateInternalClient();
         var request = MakeRequest(recipientIds: [userId]);
 
         // Act — send the exact same event twice
@@ -127,7 +166,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
         // Arrange
         string userId = $"src-user-{Guid.NewGuid():N}";
         string eventId = $"evt-{Guid.NewGuid():N}";
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
 
         // Act
         HttpResponseMessage first = await client.PostAsJsonAsync(
@@ -153,7 +192,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     {
         // Arrange
         string userId = $"type-user-{Guid.NewGuid():N}";
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
 
         // Act
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -176,7 +215,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     public async Task Push_ShouldQueueASignalRDelivery()
     {
         // Arrange
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest();
 
         // Act
@@ -198,7 +237,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     public async Task Push_ShouldSetDeliveryExpiry_FromSignalRTimeToLive()
     {
         // Arrange
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest();
 
         // Act
@@ -215,7 +254,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     public async Task Push_ShouldNotQueueAgain_WhenSameEventIdSentTwice()
     {
         // Arrange
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest();
 
         // Act
@@ -235,7 +274,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     public async Task Database_ShouldReject_AFinalStatusWithoutProcessedAt()
     {
         // Arrange — a real notification to attach the delivery to
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest();
         HttpResponseMessage response = await client.PostAsJsonAsync(
             Routes.Push, request, TestContext.Current.CancellationToken);
@@ -273,7 +312,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenSourceIsMissing()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
             Routes.Push, MakeRequest(source: ""), TestContext.Current.CancellationToken);
@@ -284,7 +323,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenTypeIsMissing()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
             Routes.Push, MakeRequest(type: ""), TestContext.Current.CancellationToken);
@@ -295,7 +334,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenSourceOrTypeIsTooLong()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
 
         HttpResponseMessage tooLongSource = await client.PostAsJsonAsync(
             Routes.Push,
@@ -313,7 +352,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenTitleIsMissing()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(title: "");
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -325,7 +364,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenRecipientsIsEmpty()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(recipientIds: []);
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -337,7 +376,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenEventIdIsMissing()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(eventId: "");
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -349,7 +388,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenDataIsNotValidJson()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(data: "{not json");
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -361,7 +400,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenTitleIsTooLong()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(title: new string('t', NotificationLimits.TitleMaxLength + 1));
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -373,7 +412,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenBodyIsTooLong()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(body: new string('b', NotificationLimits.BodyMaxLength + 1));
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -385,7 +424,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     [Fact]
     public async Task Push_ShouldReturn400_WhenARecipientIdIsTooLong()
     {
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(recipientIds: [new string('u', NotificationLimits.RecipientIdMaxLength + 1)]);
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
@@ -399,7 +438,7 @@ public sealed class PushNotificationEndpointTests(NotificationsWebAppFactory fac
     {
         // Arrange
         string userId = $"dup-user-{Guid.NewGuid():N}";
-        HttpClient client = CreateClient();
+        HttpClient client = CreateInternalClient();
         var request = MakeRequest(recipientIds: [userId, userId]);
 
         // Act

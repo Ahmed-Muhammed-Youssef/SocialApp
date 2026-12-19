@@ -14,6 +14,7 @@ public sealed class NotificationsWebAppFactory : WebApplicationFactory<Program>,
     public const string TestSigningKey = "integration-test-signing-key-that-is-long-enough-for-hs256!!";
     public const string TestIssuer = "notifications-test-issuer";
     public const string TestAudience = "notifications-test-audience";
+    public const string TestInternalApiKey = "integration-test-internal-api-key";
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -21,6 +22,7 @@ public sealed class NotificationsWebAppFactory : WebApplicationFactory<Program>,
         builder.UseSetting("Jwt:Key", TestSigningKey);
         builder.UseSetting("Jwt:Issuer", TestIssuer);
         builder.UseSetting("Jwt:Audience", TestAudience);
+        builder.UseSetting("InternalAuth:ApiKey", TestInternalApiKey);
         builder.UseEnvironment("Development");
     }
 
