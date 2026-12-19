@@ -19,12 +19,13 @@ public sealed class DeliveryWorker(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            bool failed = false;
-            TimeSpan delay;
             try
             {
                 int claimed = await ProcessBatchAsync(settings, stoppingToken);
-                delay = claimed >= settings.BatchSize ? TimeSpan.Zero : settings.PollInterval;
+                if (claimed < settings.BatchSize)
+                {
+                    await signal.WaitAsync(settings.PollInterval, stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -33,22 +34,9 @@ public sealed class DeliveryWorker(
             catch (Exception ex)
             {
                 // Never let the loop die: claimed rows come back when their lease ends.
+                // Error back-off is not shortened by incoming notifications (e.g. during a DB outage).
                 logger.LogError(ex, "Delivery batch failed; retrying in {ErrorDelay}", settings.ErrorDelay);
-                delay = settings.ErrorDelay;
-                failed = true;
-            }
-
-            if (delay > TimeSpan.Zero)
-            {
-                if (failed)
-                {
-                    // Error back-off is not shortened by incoming notifications (e.g. during a DB outage).
-                    await Task.Delay(delay, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                }
-                else
-                {
-                    await signal.WaitAsync(delay, stoppingToken);
-                }
+                await Task.Delay(settings.ErrorDelay, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
     }
