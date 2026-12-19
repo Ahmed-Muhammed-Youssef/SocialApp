@@ -73,6 +73,9 @@
 
       <div class="card" style="margin-top: 20px;">
         <h2>2. Push Test Event (POST /internal/notifications)</h2>
+        <label>Internal API Key (X-Api-Key):</label>
+        <input id="internalApiKey" value="dev-internal-api-key-change-in-production" />
+
         <label>Event Type:</label>
         <input id="eventType" value="direct-message" />
 
@@ -246,10 +249,14 @@
         recipientIds: [userId]
       };
 
+      const apiKey = document.getElementById("internalApiKey").value.trim();
       try {
         const response = await fetch(`${baseUrl}/internal/notifications`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Api-Key": apiKey
+          },
           body: JSON.stringify(payload)
         });
 

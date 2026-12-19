@@ -1,5 +1,6 @@
 @Notifications.API_HostAddress = http://localhost:5014
 @Token = YOUR_JWT_TOKEN_HERE
+@InternalApiKey = dev-internal-api-key-change-in-production
 
 ### Health Check (Live)
 GET {{Notifications.API_HostAddress}}/health/live
@@ -12,6 +13,7 @@ Accept: application/json
 ### Push Notification (Internal Event Producer)
 POST {{Notifications.API_HostAddress}}/internal/notifications
 Content-Type: application/json
+X-Api-Key: {{InternalApiKey}}
 
 {
   "source": "social-api",

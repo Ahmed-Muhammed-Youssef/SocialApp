@@ -77,6 +77,17 @@ public static class DependencyInjection
         return builder;
     }
 
+    public static IHostApplicationBuilder AddInternalApiKeyAuth(this IHostApplicationBuilder builder)
+    {
+        builder.Services
+            .AddOptions<InternalApiKeyOptions>()
+            .BindConfiguration(InternalApiKeyOptions.SectionName)
+            .Validate(o => !string.IsNullOrWhiteSpace(o.ApiKey), "InternalAuth:ApiKey must be configured.")
+            .ValidateOnStart();
+
+        return builder;
+    }
+
     public static IHostApplicationBuilder AddValidation(this IHostApplicationBuilder builder)
     {
         builder.Services.AddValidatorsFromAssemblyContaining<Program>();

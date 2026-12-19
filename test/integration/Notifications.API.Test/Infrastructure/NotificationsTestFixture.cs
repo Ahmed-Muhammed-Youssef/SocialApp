@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
+using Notifications.API.Common;
 using Notifications.API.Data;
 using Notifications.API.Data.Entities;
 
@@ -22,6 +23,14 @@ public abstract class NotificationsTestFixture : IClassFixture<NotificationsWebA
 
     /// <summary>Returns an unauthenticated client — useful for 401 tests.</summary>
     protected HttpClient CreateClient() => Factory.CreateClient();
+
+    /// <summary>Returns a client authenticated with the internal <c>X-Api-Key</c> header for <c>/internal/*</c> endpoints.</summary>
+    protected HttpClient CreateInternalClient(string apiKey = NotificationsWebAppFactory.TestInternalApiKey)
+    {
+        HttpClient client = CreateClient();
+        client.DefaultRequestHeaders.Add(InternalApiKeyOptions.HeaderName, apiKey);
+        return client;
+    }
 
     /// <summary>Returns the notifications stored for the given recipient, read straight from the database.</summary>
     protected async Task<List<UserNotification>> GetStoredNotificationsAsync(string recipientId)

@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Notifications.API.Common;
 using Notifications.API.Features.Inbox;
 using Notifications.API.Features.Push;
 using Notifications.API.Data;
@@ -354,6 +355,7 @@ public sealed class DeliveryWorkerIntegrationTests : IAsyncLifetime
         {
             _factory = new WorkerTestFactory(connectionString, configureSettings, configureServices);
             Client = _factory.CreateClient();
+            Client.DefaultRequestHeaders.Add(InternalApiKeyOptions.HeaderName, NotificationsWebAppFactory.TestInternalApiKey);
         }
 
         public HttpClient Client { get; }
@@ -377,6 +379,7 @@ public sealed class DeliveryWorkerIntegrationTests : IAsyncLifetime
             builder.UseSetting("Jwt:Key", NotificationsWebAppFactory.TestSigningKey);
             builder.UseSetting("Jwt:Issuer", NotificationsWebAppFactory.TestIssuer);
             builder.UseSetting("Jwt:Audience", NotificationsWebAppFactory.TestAudience);
+            builder.UseSetting("InternalAuth:ApiKey", NotificationsWebAppFactory.TestInternalApiKey);
             builder.UseEnvironment("Development");
 
             configureSettings?.Invoke(builder);

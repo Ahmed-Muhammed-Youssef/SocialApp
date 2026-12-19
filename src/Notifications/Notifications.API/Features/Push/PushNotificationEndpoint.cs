@@ -9,10 +9,12 @@ public static class PushNotificationEndpoint
     {
         return endpoints.MapPost("/internal/notifications", HandleAsync)
             .AllowAnonymous()
+            .AddEndpointFilter<ApiKeyEndpointFilter>()
             .AddEndpointFilter<ValidationFilter<PushNotificationRequest>>()
             .WithName("Push")
             .Produces(StatusCodes.Status201Created)
             .Produces(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status401Unauthorized)
             .ProducesValidationProblem();
     }
 
